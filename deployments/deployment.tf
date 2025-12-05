@@ -75,6 +75,11 @@ locals {
   }
 }
 
+# Data Source. Obtiene el rol LabRole existente de AWS Academy
+data "aws_iam_role" "lab_role" {
+  name = "LabRole"
+}
+
 # Data Source. Busca la AMI más reciente de Ubuntu 24.04 usando los filtros especificados.
 data "aws_ami" "ubuntu" {
   most_recent = true
@@ -243,35 +248,6 @@ resource "aws_instance" "pedidos_ms" {
   depends_on = [aws_instance.pedidos_db]
 }
 
-# Recurso. Define el rol de ejecución para la función Lambda.
-# Este rol permite a Lambda escribir logs en CloudWatch.
-resource "aws_iam_role" "lambda_execution_role" {
-  name = "${var.project_prefix}-lambda-execution-role"
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Action = "sts:AssumeRole"
-        Effect = "Allow"
-        Principal = {
-          Service = "lambda.amazonaws.com"
-        }
-      }
-    ]
-  })
-
-  tags = merge(local.common_tags, {
-    Name = "${var.project_prefix}-lambda-role"
-  })
-}
-
-# Recurso. Adjunta la política básica de ejecución de Lambda al rol.
-resource "aws_iam_role_policy_attachment" "lambda_basic_execution" {
-  role       = aws_iam_role.lambda_execution_role.name
-  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
-}
-
 # Recurso. Crea un archivo ZIP con el código de la función Lambda.
 data "archive_file" "lambda_zip" {
   type        = "zip"
@@ -376,7 +352,7 @@ EOT
 resource "aws_lambda_function" "cancel_unconfirmed" {
   filename         = data.archive_file.lambda_zip.output_path
   function_name    = "${var.project_prefix}-cancel-unconfirmed"
-  role            = aws_iam_role.lambda_execution_role.arn
+  role            = data.aws_iam_role.lab_role.arn
   handler         = "lambda_function.lambda_handler"
   source_code_hash = data.archive_file.lambda_zip.output_base64sha256
   runtime         = "python3.12"
@@ -395,47 +371,6 @@ resource "aws_lambda_function" "cancel_unconfirmed" {
   depends_on = [aws_instance.pedidos_ms]
 }
 
-# Recurso. Define el rol de ejecución para EventBridge Scheduler.
-resource "aws_iam_role" "scheduler_execution_role" {
-  name = "${var.project_prefix}-scheduler-execution-role"
-
-  assume_role_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Action = "sts:AssumeRole"
-        Effect = "Allow"
-        Principal = {
-          Service = "scheduler.amazonaws.com"
-        }
-      }
-    ]
-  })
-
-  tags = merge(local.common_tags, {
-    Name = "${var.project_prefix}-scheduler-role"
-  })
-}
-
-# Recurso. Política que permite a EventBridge invocar la función Lambda.
-resource "aws_iam_role_policy" "scheduler_lambda_policy" {
-  name = "${var.project_prefix}-scheduler-lambda-policy"
-  role = aws_iam_role.scheduler_execution_role.id
-
-  policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "lambda:InvokeFunction"
-        ]
-        Resource = aws_lambda_function.cancel_unconfirmed.arn
-      }
-    ]
-  })
-}
-
 # Recurso. Define el EventBridge Scheduler que ejecuta la Lambda cada hora.
 resource "aws_scheduler_schedule" "cancel_unconfirmed_schedule" {
   name       = "${var.project_prefix}-cancel-schedule"
@@ -449,12 +384,11 @@ resource "aws_scheduler_schedule" "cancel_unconfirmed_schedule" {
 
   target {
     arn      = aws_lambda_function.cancel_unconfirmed.arn
-    role_arn = aws_iam_role.scheduler_execution_role.arn
+    role_arn = data.aws_iam_role.lab_role.arn
   }
 
   depends_on = [
-    aws_lambda_function.cancel_unconfirmed,
-    aws_iam_role_policy.scheduler_lambda_policy
+    aws_lambda_function.cancel_unconfirmed
   ]
 }
 
